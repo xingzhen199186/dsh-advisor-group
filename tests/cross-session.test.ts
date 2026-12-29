@@ -515,6 +515,23 @@ function registryCtx(sessionIds: readonly string[], archived: readonly string[] 
 }
 
 describe('workspace-registered sessions', () => {
+  let home: string
+  let savedHome: string | undefined
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'advisor-group-workspace-'))
+    savedHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+  })
+
+  afterEach(() => {
+    cancelDetachedAsks()
+    resetPendingWaits()
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    rmSync(home, { recursive: true, force: true })
+  })
+
   it('reads the union of all workspaces, minus archived ids', () => {
     const ctx = {
       workspaceRegistry: {
@@ -873,6 +890,62 @@ describe('answer copy-back', () => {
     expect(sent.content[0].text).toBe(`【来自「目标会话」 · askId=${askId}】\n答复正文`)
   })
 
+  it('hands a timed-out synchronous ask to background tracking instead of dropping it', async () => {
+    resetPendingWaits()
+    let listCalls = 0
+    const busy = titled(TARGET, '目标会话', { running: true })
+    const oldEvent = textEvent(1, 1000, '旧的正文')
+    const targetEvents = [oldEvent]
+    const world = fakeWorld({
+      items: [busy],
+      watermarkEvents: () => [oldEvent],
+      targetEvents,
+      listItems: () => {
+        listCalls += 1
+        // 1: initial roster, 2: still busy at the wait ceiling, 3: idle after handoff.
+        return [{ ...busy, running: listCalls <= 2 }]
+      },
+    })
+    const delivered = vi.fn()
+    const settled: AskCardSettle[] = []
+    const value = (await askSession(
+      { sessionController: world.controller },
+      new AbortController().signal,
+      {
+        currentSessionId: SELF,
+        senderName: '提问方',
+        currentEvents: [],
+        target: TARGET,
+        question: '还在做吗？',
+        waitMs: 30,
+        onDelivered: delivered,
+        onSettled: (info) => settled.push(info),
+      },
+    )) as Record<string, unknown>
+    expect(value.ok).toBe(true)
+    expect(value.answer).toBe('')
+    expect(value.status).toBe('partial')
+    expect((value.interval as { endedBecause: string }).endedBecause).toBe('timeout')
+    expect(String(value.note)).toContain('转入后台')
+    expect(String(value.note)).toContain('请勿重复投递')
+    expect(world.followup).toHaveBeenCalledTimes(1)
+    expect(delivered).toHaveBeenCalledTimes(1)
+    expect(settled).toHaveLength(0)
+    const askId = String(value.askId)
+    const read = () => readAskRecord(copyBackDir(), askId)
+    expect(read()?.state).toBe('waiting')
+    // The answer arrives only after the synchronous window has already closed.
+    targetEvents.push(textEvent(2, 2000, '迟到的答复'))
+    await until(() => read()?.state === 'done' && read()?.deliveredBack === true)
+    expect(read()?.answer).toBe('迟到的答复')
+    expect(settled).toHaveLength(1)
+    expect(settled[0]?.answer).toBe('迟到的答复')
+    expect(world.prompt).toHaveBeenCalledTimes(1)
+    const sent = world.prompt.mock.calls[0][0] as { content: readonly { text: string }[] }
+    expect(sent.content[0].text).toContain('答复已就绪')
+    expect(sent.content[0].text).not.toContain('迟到的答复')
+  })
+
   it('settles the card and sends only a pointer when a card exists', async () => {
     const world = fakeWorld({
       items: [titled(TARGET, '目标会话')],
@@ -1129,6 +1202,13 @@ describe('wait budget and rendering', () => {
     const blocks = renderAskResult({ answer: '', note: '区间说明' })
     expect(blocks[0].type === 'text' && blocks[0].text).toContain('没有产出正文')
   })
+
+  it('describes a timed-out wait as still in flight, not as an async receipt', () => {
+    const blocks = renderAskResult({ answer: '', note: '区间说明', askId: 'ask-1', status: 'partial' })
+    const text = blocks[0].type === 'text' ? blocks[0].text : ''
+    expect(text).toContain('后台仍在等对方完成')
+    expect(text).not.toContain('已异步投递')
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -1192,6 +1272,51 @@ describe('host error recognition', () => {
 // ---------------------------------------------------------------------------
 
 describe('ask_session orchestration', () => {
+  let home: string
+  let savedHome: string | undefined
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'advisor-group-orchestration-'))
+    savedHome = process.env.DSH_HOME
+    process.env.DSH_HOME = home
+  })
+
+  afterEach(() => {
+    cancelDetachedAsks()
+    resetPendingWaits()
+    if (savedHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = savedHome
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  it('passes the settled status through the ask_session tool result', async () => {
+    resetPendingWaits()
+    const world = fakeWorld({
+      items: [titled(TARGET, '构建会话')],
+      watermarkEvents: () => [textEvent(1, 1000, '旧的正文')],
+      targetEvents: [textEvent(2, 2000, '答复正文')],
+    })
+    const service = {
+      getConfig: () => ({ swarm: { enabled: true, deliverBack: false } }),
+    } as unknown as AdvisorGroupService
+    const tool = registerAdvisorTools(service, { sessionController: world.controller }).find(
+      (candidate) => candidate.name === 'ask_session',
+    )
+    const execute = tool?.execute as unknown as (args: unknown, exec: unknown) => Promise<Record<string, unknown>>
+    const session = {
+      id: SELF,
+      header: { cwd: 'C:\\work' },
+      snapshotEvents: () => [],
+      append: () => {},
+    }
+    const value = await execute(
+      { target: TARGET, question: '那个报错改了吗？', waitMs: 30 },
+      { agent: { session }, signal: new AbortController().signal },
+    )
+    expect(value.ok).toBe(true)
+    expect(value.status).toBe('ok')
+  })
+
   it('delivers natively, waits for idle, and reports what the target said', async () => {
     resetPendingWaits()
     // Only the pre-delivery event is in the log when the question is handed

@@ -396,7 +396,7 @@ export function registerAdvisorTools(
       },
       waitMs: {
         type: 'number',
-        description: `How long to wait for the target to finish, in milliseconds (default ${ASK_WAIT_DEFAULT_MS}, max ${ASK_WAIT_MAX_MS}). On timeout the already-collected text is returned and the target is NOT interrupted.`,
+        description: `How long to wait for the target to finish, in milliseconds (default ${ASK_WAIT_DEFAULT_MS}, max ${ASK_WAIT_MAX_MS}). On timeout the already-collected text is returned and the target is NOT interrupted. The delivered ask then continues in the background for another wait window: it is readable with ask_result and a completed answer is copied back, so do NOT send the same question again.`,
       },
       detach: {
         type: 'boolean',
@@ -662,6 +662,9 @@ export function registerAdvisorTools(
           endedBecause: 'idle' | 'timeout' | 'error' | 'detached'
         },
         answer: String(value.answer ?? ''),
+        ...(value.status === 'ok' || value.status === 'partial' || value.status === 'failed'
+          ? { status: value.status as 'ok' | 'partial' | 'failed' }
+          : {}),
         ...(value.detached === true ? { detached: true } : {}),
         ...(value.reply === null || typeof value.reply !== 'object'
           ? {}
@@ -953,12 +956,12 @@ export function registerAdvisorTools(
   const askResultTool = defineTool({
     name: 'ask_result',
     description:
-      "Read the result of a detached ask_session (called with detach: true). Pass askId for one result, or omit it to list this session's recent asks. States: waiting (the peer is still working — this is NOT a failure and NOT a reason to ask again; the send was already durable), done (answer ready), timeout (the wait window ended; a partial answer may exist), error, interrupted (the host restarted while waiting, so the answer was never collected — check the target session or ask again). Read-only: it never wakes the target.",
+      "Read the result of a detached ask_session (called with detach: true) or a synchronous ask whose wait hit its limit and continued in the background. Pass askId for one result, or omit it to list this session's recent asks. States: waiting (the peer is still working — this is NOT a failure and NOT a reason to ask again; the send was already durable), done (answer ready), timeout (the wait window ended; a partial answer may exist), error, interrupted (the host restarted while waiting, so the answer was never collected — check the target session or ask again). Read-only: it never wakes the target.",
     parameters: {
       askId: {
         type: 'string',
         description:
-          'The askId returned by ask_session with detach: true. Omit it to list the recent asks this session started.',
+          'The askId returned by ask_session (detached, or timed out and still tracked). Omit it to list the recent asks this session started.',
       },
     },
     output: {

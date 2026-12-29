@@ -29,9 +29,8 @@ import type {
   ChatNodeViewProps,
 } from '@deepseek-ai/dsh-client-ui-chat/client'
 // Type-only: activates the settings section slot declaration
-// contributed by the settings-plugins package (cross-collaboration goes
-// through cordis services; value imports fail the client bundle-purity gate).
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+// (cross-collaboration goes through cordis services; value imports fail the
+// client bundle-purity gate).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // Type-only: activates the `slots` Cordis service declaration (provided at
 // runtime by the UI renderer package).

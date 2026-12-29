@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, unlinkSync, mkdirSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, isAbsolute } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import type { AdvisorConfig, Config } from './config'
 import { callViaCtxLlm, type TranscriptEntry } from './providers/ctx-llm'
 import { streamDirectHttp } from './providers/direct-http'
@@ -287,8 +287,6 @@ export class AdvisorGroupService {
   /** Structural view of the DSH in-memory session store (may be absent). */
   private get sessionStore(): {
     get(id: string): Session | undefined
-    prepare(id: string, options: unknown): Session
-    enter(session: Session): () => void
     flush(session: Session): Promise<boolean>
   } | undefined {
     // Cordis's context proxy throws on keys that were not declared in `inject`
@@ -303,22 +301,13 @@ export class AdvisorGroupService {
     if (!store || typeof store !== 'object') return undefined
     const typed = store as {
       get?: unknown
-      prepare?: unknown
-      enter?: unknown
       flush?: unknown
     }
-    if (
-      typeof typed.get !== 'function' ||
-      typeof typed.prepare !== 'function' ||
-      typeof typed.enter !== 'function' ||
-      typeof typed.flush !== 'function'
-    ) {
+    if (typeof typed.get !== 'function' || typeof typed.flush !== 'function') {
       return undefined
     }
     return store as {
       get(id: string): Session | undefined
-      prepare(id: string, options: unknown): Session
-      enter(session: Session): () => void
       flush(session: Session): Promise<boolean>
     }
   }
@@ -335,54 +324,14 @@ export class AdvisorGroupService {
     }
   }
 
-  /** Build a contiguous seed log from the snapshot (cross-restart resume). */
-  private buildSeedEvents(session: ConsultSession): Array<{ type: string; seq: number; time: number; data: Record<string, unknown> }> {
-    const events: Array<{ type: string; seq: number; time: number; data: Record<string, unknown> }> = []
-    let seq = 0
-    events.push({
-      type: 'advisor-group/start',
-      seq: seq++,
-      time: session.createdAt,
-      data: {
-        sessionId: session.id,
-        turn: 0,
-        step: 0,
-        question: session.question,
-        ...(session.context === undefined ? {} : { context: session.context }),
-        advisors: session.advisors.map(({ id, name, avatar }) => (avatar === undefined ? { id, name } : { id, name, avatar })),
-      },
-    })
-    for (const message of session.messages) {
-      if (message.role === 'system') continue
-      events.push({
-        type: 'advisor-group/message',
-        seq: seq++,
-        time: message.ts || Date.now(),
-        data: {
-          sessionId: session.id,
-          turn: 0,
-          step: 0,
-          role: message.role,
-          content: message.content,
-          ...(message.advisorId === undefined ? {} : { advisorId: message.advisorId }),
-          ...(message.advisorName === undefined ? {} : { advisorName: message.advisorName }),
-          ...(message.thinking === undefined ? {} : { thinking: message.thinking }),
-          ...(message.round === undefined ? {} : { round: message.round }),
-          ...(message.truncated === undefined ? {} : { truncated: message.truncated }),
-        },
-      })
-    }
-    return events
-  }
-
   /**
-   * Obtain the DSH Session handle for durable log events. Prefers the live
-   * store entry (same process). After a restart the store is empty, so the
-   * session is rebuilt with `prepare` + `enter` (append hooks publish events
-   * and the persistence layer picks them up; the session is NOT announced, so
-   * no agent lifecycle reactivation is triggered). Falls back to a detached
-   * `Session.create` (live SSE + snapshot only, no durable log) when neither
-   * works.
+   * Obtain the DSH Session handle for durable log events. DSH 0.3.0 exposes
+   * only live Sessions through `ctx.sessions`; a closed Session can no longer
+   * be rebuilt without entering and announcing it, which would reactivate the
+   * agent lifecycle. The live path covers every consultation tool call and
+   * every resume from a card in an open conversation; when the session is not
+   * live the durable event is skipped and the SSE stream plus the plugin-owned
+   * snapshot remain the source of truth.
    */
   private resolveSessionHandle(session: ConsultSession): Session | undefined {
     const store = this.sessionStore
@@ -398,37 +347,7 @@ export class AdvisorGroupService {
           ? session.id
           : ''
     if (!resumeId) return undefined
-    const live = store?.get(resumeId)
-    if (live) return live
-    if (!store) {
-      return this.buildDetachedSession(session, resumeId)
-    }
-    try {
-      // cwd from the snapshot is untrusted: only absolute paths are honored,
-      // anything else falls back to the process working directory.
-      const cwd = session.cwd !== undefined && isAbsolute(session.cwd) ? session.cwd : process.cwd()
-      const meta: Record<string, unknown> = { cwd }
-      const prepared = store.prepare(resumeId, { seed: this.buildSeedEvents(session), meta })
-      store.enter(prepared)
-      return prepared
-    } catch (error) {
-      console.warn(
-        '[dsh-advisor-group] 重建会话句柄失败（降级为 detached）：',
-        session.id,
-        error instanceof Error ? error.message : String(error),
-      )
-      const again = store.get(resumeId)
-      if (again) return again
-      return this.buildDetachedSession(session, resumeId)
-    }
-  }
-
-  private buildDetachedSession(session: ConsultSession, sessionId = session.id): Session | undefined {
-    try {
-      return Session.create(sessionId as SessionId, this.buildSeedEvents(session) as never, undefined, 0 as never)
-    } catch {
-      return undefined
-    }
+    return store?.get(resumeId)
   }
 
   getRepeatPressure(sessionId?: string): { count: number; text: string } | undefined {

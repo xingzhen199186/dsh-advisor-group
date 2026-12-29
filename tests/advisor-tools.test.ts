@@ -13,27 +13,27 @@ import {
 /** Advisor tool calling: scope policies (readonly/all/off), the tool loop,
  *  result formatting and the official-pipeline execution bridge. */
 
-const SCHEMAS = [
+const TOOLS = [
   { name: 'read', description: '读文件', parameters: { type: 'object' } },
   { name: 'grep', description: '搜索', parameters: { type: 'object' } },
   { name: 'write', description: '写文件', parameters: { type: 'object' } },
   { name: 'pwsh', description: '执行命令', parameters: { type: 'object' } },
 ] as unknown[]
 
-function ctxWithSchemas(execute?: () => Promise<ToolExecutionResult>): Context {
+function ctxWithTools(execute?: () => Promise<ToolExecutionResult>): Context {
   return {
     tools: {
-      schemas: () => SCHEMAS,
+      getAll: () => TOOLS,
       ...(execute ? { execute } : {}),
     },
   } as unknown as Context
 }
 
-/** Current DSH: provider registration marks the batch-executor contract. */
-function ctxWithBatchSchemas(execute: (input: unknown) => Promise<unknown>): Context {
+/** DSH 0.2.2: provider registration marks the batch-executor contract. */
+function ctxWithBatchTools(execute: (input: unknown) => Promise<unknown>): Context {
   return {
     tools: {
-      schemas: () => SCHEMAS,
+      getAll: () => TOOLS,
       execute,
       resolve: async () => undefined,
       setExecutor: () => () => undefined,
@@ -42,18 +42,39 @@ function ctxWithBatchSchemas(execute: (input: unknown) => Promise<unknown>): Con
 }
 
 describe('advisor tool scope resolution', () => {
+  it('uses the current root registry getAll() scoped to the Agent', () => {
+    const agent = { id: 'agent-1' }
+    const getAll = vi.fn(() => TOOLS)
+    const schemas = vi.fn(() => {
+      throw new Error('the removed schemas() API must not be called')
+    })
+    const ctx = { tools: { getAll, schemas } } as unknown as Context
+    const tools = resolveAdvisorToolSchemas(ctx, agent, 'readonly')
+    expect(getAll).toHaveBeenCalledWith(agent)
+    expect(schemas).not.toHaveBeenCalled()
+    expect(tools).toEqual([
+      { name: 'read', description: '读文件', parameters: { type: 'object' } },
+      { name: 'grep', description: '搜索', parameters: { type: 'object' } },
+    ])
+  })
+
   it('readonly keeps only the whitelisted read-only tools', () => {
-    const schemas = resolveAdvisorToolSchemas(ctxWithSchemas(), undefined, 'readonly')
+    const schemas = resolveAdvisorToolSchemas(ctxWithTools(), undefined, 'readonly')
     expect(schemas.map((s) => s.name)).toEqual(['read', 'grep'])
   })
 
   it('all keeps every session-visible tool', () => {
-    const schemas = resolveAdvisorToolSchemas(ctxWithSchemas(), undefined, 'all')
+    const schemas = resolveAdvisorToolSchemas(ctxWithTools(), undefined, 'all')
     expect(schemas).toHaveLength(4)
   })
 
   it('off disables tool calling entirely', () => {
-    expect(resolveAdvisorToolSchemas(ctxWithSchemas(), undefined, 'off')).toEqual([])
+    expect(resolveAdvisorToolSchemas(ctxWithTools(), undefined, 'off')).toEqual([])
+  })
+
+  it('keeps the legacy schemas() fallback for older hosts', () => {
+    const ctx = { tools: { schemas: () => TOOLS } } as unknown as Context
+    expect(resolveAdvisorToolSchemas(ctx, undefined, 'readonly').map((tool) => tool.name)).toEqual(['read', 'grep'])
   })
 
   it('treats an unavailable registry as no tools', () => {
@@ -224,7 +245,7 @@ describe('advisor tool loop', () => {
 describe('advisor tool execution bridge', () => {
   it('executes through the official pipeline with parsed args and returns the text', async () => {
     let received: unknown
-    const ctx = ctxWithSchemas(async () => {
+    const ctx = ctxWithTools(async () => {
       // Capture the input via closure set below (single-shot).
       return {
         isError: false,
@@ -249,10 +270,10 @@ describe('advisor tool execution bridge', () => {
     expect(input.signal).toBeDefined()
   })
 
-  it('executes on current hosts as a one-call raw batch and unwraps its result', async () => {
+  it('executes on 0.2.2 provider-registration hosts as a one-call raw batch', async () => {
     let received: unknown
     const agent = { id: 'agent-1' }
-    const ctx = ctxWithBatchSchemas(async (input) => {
+    const ctx = ctxWithBatchTools(async (input) => {
       received = input
       return {
         results: [{
@@ -286,9 +307,44 @@ describe('advisor tool execution bridge', () => {
     expect((input as { callId?: unknown }).callId).toBeUndefined()
   })
 
+  it('executes on root-registry hosts as a one-call raw batch too', async () => {
+    let received: unknown
+    const ctx = {
+      tools: {
+        getAll: () => TOOLS,
+        setRoot: () => () => undefined,
+        execute: async (input: unknown) => {
+          received = input
+          return {
+            results: [{
+              callId: 'call_1',
+              result: { isError: false, content: [{ type: 'text', text: '文件内容' }], value: null },
+            }],
+            additionalContexts: [],
+            concluded: false,
+          }
+        },
+      },
+    } as unknown as Context
+    const text = await executeAdvisorTool(
+      ctx,
+      undefined,
+      { id: 'call_1', name: 'read', argumentsJson: '{"file_path":"package.json"}' },
+      new AbortController().signal,
+    )
+    expect(text).toBe('文件内容')
+    const input = received as { calls: Array<{ type: string; id: string; name: string; arguments: string }> }
+    expect(input.calls).toEqual([{
+      type: 'tool-call',
+      id: 'call_1',
+      name: 'read',
+      arguments: '{"file_path":"package.json"}',
+    }])
+  })
+
   it('returns a readable error for invalid JSON arguments and for execution failures', async () => {
     const text = await executeAdvisorTool(
-      ctxWithSchemas(async () => ({ isError: false, content: [], value: null }) as unknown as ToolExecutionResult),
+      ctxWithTools(async () => ({ isError: false, content: [], value: null }) as unknown as ToolExecutionResult),
       undefined,
       { id: 'c', name: 'read', argumentsJson: '{broken' },
       undefined,
@@ -299,7 +355,7 @@ describe('advisor tool execution bridge', () => {
   it('surfaces the wrapped cause chain when the host rejects a tool invocation', async () => {
     const cause = Object.assign(new Error('unknown tool "web_search"'), { code: 'UNKNOWN_TOOL' })
     const wrapper = Object.assign(new Error('Tool batch execution failed'), { cause })
-    const ctx = ctxWithBatchSchemas(async () => {
+    const ctx = ctxWithBatchTools(async () => {
       throw wrapper
     })
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)

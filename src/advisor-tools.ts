@@ -20,6 +20,12 @@ export type AdvisorAgent = { session?: unknown; id?: string }
 
 export type AdvisorToolsMode = 'readonly' | 'all' | 'off'
 
+/** Tool lookup surface: current root registries expose getAll(), older hosts exposed schemas(). */
+interface AdvisorToolRegistryView {
+  getAll?: (scope?: unknown) => readonly unknown[]
+  schemas?: (scope?: unknown) => readonly unknown[]
+}
+
 /** Raw tool-call / DSML markup that some providers echo as plain text instead
  *  of a structured tool call. Observed shapes (deepseek-v4-pro, anthropic
  *  channel):
@@ -103,9 +109,17 @@ export function resolveAdvisorToolSchemas(
   mode: AdvisorToolsMode,
 ): AdvisorToolSchema[] {
   if (mode === 'off') return []
-  const tools = (ctx as unknown as { tools?: { schemas?: (scope?: unknown) => unknown[] } }).tools
-  const schemas = tools?.schemas?.(agent) ?? []
-  let list: unknown[] = schemas
+  const tools = (ctx as unknown as { tools?: AdvisorToolRegistryView }).tools
+  // DSH 0.3 root registries removed schemas(); getAll() lists the entries the
+  // selected root exposes to this Agent. Keep schemas() for older hosts.
+  const rawSchemas =
+    typeof tools?.getAll === 'function'
+      ? tools.getAll(agent)
+      : typeof tools?.schemas === 'function'
+        ? tools.schemas(agent)
+        : []
+  const schemas = Array.isArray(rawSchemas) ? rawSchemas : []
+  let list: readonly unknown[] = schemas
   if (mode === 'readonly') {
     list = schemas.filter(
       (schema) =>
@@ -187,7 +201,9 @@ interface AdvisorToolBatchResult {
 
 interface AdvisorToolsExecuteService {
   execute?: (input: unknown) => Promise<ToolExecutionResult | AdvisorToolBatchResult>
-  /** Present only on the executor-provider API, whose execute() takes a batch. */
+  /** Present on the 0.3.0 root-registry API, whose execute() takes a batch. */
+  setRoot?: unknown
+  /** Present on the 0.2.2 executor-provider API, whose execute() takes a batch. */
   resolve?: unknown
   setExecutor?: unknown
 }
@@ -220,11 +236,15 @@ export async function executeAdvisorTool(
   }
   try {
     const executionSignal = withTimeout(TOOL_EXEC_TIMEOUT_MS, signal)
-    // DSH 0.2.2 delegates execute() to a batch ToolExecutor. Passing the older
-    // single-call shape leaves `calls` undefined and every invocation fails in
-    // the scheduler before reaching the tool. The provider-registration methods
-    // are the runtime capability marker; 0.2.1 and older keep the legacy path.
-    if (typeof tools.resolve === 'function' && typeof tools.setExecutor === 'function') {
+    // DSH 0.2.2 and 0.3.0 both take a batch (`calls`); the single-call shape
+    // leaves `calls` undefined and every invocation fails in the scheduler
+    // before reaching the tool. `setRoot` (0.3.0 root registries) and
+    // `resolve`/`setExecutor` (0.2.2 executor providers) are the runtime
+    // capability markers; 0.2.1 and older keep the legacy single-call path.
+    const batchApi =
+      typeof tools.setRoot === 'function' ||
+      (typeof tools.resolve === 'function' && typeof tools.setExecutor === 'function')
+    if (batchApi) {
       const batch = await tools.execute({
         calls: [{ type: 'tool-call', id: call.id, name: call.name, arguments: call.argumentsJson }],
         ...(agent === undefined ? {} : { agent }),

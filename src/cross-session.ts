@@ -645,6 +645,8 @@ export function renderAskResult(value: {
       ? structured
       : value.answer.trim().length > 0
         ? value.answer
+        : value.status === 'partial'
+          ? '（等待上限已到，对方还没有给出正文；问题已送达，后台仍在等对方完成。）'
         : value.status === undefined && value.askId !== undefined
           ? '（已异步投递，结果稍后用 ask_result 读取。）'
           : '（该区间内对方没有产出正文。）'
@@ -1723,10 +1725,12 @@ async function runAsk(
     senderName: input.senderName,
     targetName: target.name,
   })
-  // Async mode: hand the waiting to a background loop and return the receipt
-  // now, so a slow peer never blocks the caller's turn. The loop writes the
-  // settled record for `ask_result` to read in a later turn.
-  if (input.detach === true) {
+  const createdAt = Date.now()
+  // Continue an already-delivered ask without blocking the caller. Detached
+  // asks use this immediately; a synchronous ask that hits its wait ceiling
+  // also hands off here, so the answer is still collected and copied back
+  // instead of becoming unreachable and tempting the model to ask again.
+  const trackInBackground = (): void => {
     const storeDir = askStoreRoot()
     const record: AskRecord = {
       askId,
@@ -1735,7 +1739,7 @@ async function runAsk(
       targetName: target.name,
       question: input.question,
       state: 'waiting',
-      createdAt: Date.now(),
+      createdAt,
       from,
       bootId: ASK_BOOT_ID,
       fromSeq: delivery.receipt.fromSeq,
@@ -1827,6 +1831,12 @@ async function runAsk(
         detachedControllers.delete(background)
       }
     })()
+  }
+  // Async mode: hand the waiting to a background loop and return the receipt
+  // now, so a slow peer never blocks the caller's turn. The loop writes the
+  // settled record for `ask_result` to read in a later turn.
+  if (input.detach === true) {
+    trackInBackground()
     return {
       ok: true,
       detached: true,
@@ -1851,6 +1861,25 @@ async function runAsk(
     deliveryNote: delivery.receipt.note,
     log: listed.log,
   })
+  if (collected.interval.endedBecause === 'timeout') {
+    trackInBackground()
+    return {
+      ok: true,
+      target: { sessionId: target.sessionId, name: target.name },
+      delivered: delivery.receipt.delivered,
+      askId,
+      interval: collected.interval,
+      answer: collected.answer,
+      ...(collected.reply === undefined ? {} : { reply: collected.reply }),
+      // Still in flight: reporting "failed" because the first window collected
+      // no prose would wrongly invite the caller to send the same question again.
+      status: 'partial',
+      note: [
+        collected.note,
+        `等待上限已到，但问题已经送达，并转入后台继续等待（最多再等 ${waitMs}ms）。请勿重复投递同一问题；稍后用 ask_result（askId=${askId}）读取，对方完成作答时会自动回送。`,
+      ].join('\n'),
+    }
+  }
   // Settle the card BEFORE returning so the closed state is in the log by
   // the time the tool result reaches the model.
   input.onSettled?.({

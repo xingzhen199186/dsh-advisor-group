@@ -18,7 +18,7 @@
 
 | Item | Details |
 | --- | --- |
-| DSH | The current development baseline is `0.2.2-rc.3` (runtime-verified on the desktop app); the declared peer range is `>=0.1.7-rc.2 <0.3.0` |
+| DSH | The current development baseline is `0.3.0-rc.5` (type checks, tests, and build passed); the declared peer range is `>=0.1.7-rc.2 <0.4.0`. 0.2.x stays declared but was not re-verified in this release |
 | Node.js | Required for source builds: `^22.19.0 || >=24.0.0` |
 | Applications | DSH Web and the desktop app, sharing the same client bundle |
 
@@ -46,8 +46,8 @@ npm run build
 npm pack
 
 # Use the actual filename printed by npm pack.
-# The current package.json version is 0.1.6, producing:
-dsh plugin --profile web add ./dsh-advisor-group-0.1.6.tgz
+# The current package.json version is 0.1.7, producing:
+dsh plugin --profile web add ./dsh-advisor-group-0.1.7.tgz
 ```
 
 For a source-built desktop installation, enter the `.tgz` file's absolute path under **Plugins → Add plugin**. Restart the corresponding DSH application after installation.
@@ -125,10 +125,10 @@ A session title describes a window, but it may not be a durable way to address t
 
 ### Cross-session collaboration: ask one session or a group
 
-- **Single-session asks**: `ask_session` waits synchronously by default. With `detach: true`, it returns an `askId` immediately so you can read the result later through `ask_result`.
+- **Single-session asks**: `ask_session` waits synchronously by default. With `detach: true`, it returns an `askId` immediately so you can read the result later through `ask_result`. When a synchronous wait reaches its limit, it returns what it has and keeps the delivered ask tracked in the background for another wait window; do not send the same question again. The answer is copied back when it arrives, and `ask_result` can read it.
 - **Batch asks**: `ask_sessions` sends one question to 1–8 explicit targets. `mode: 'all'` waits for every target; `mode: 'any'` returns when the first target settles while the others continue and write their own records.
-- **Automatic answer copy-back**: `swarm.deliverBack` is enabled by default. Answers that finish as `done` are copied back into the asking session; timeouts and errors are not. A batch combines all completed answers into one copy-back message.
-- **Traceable results**: every delivered target gets its own `askId`. An asynchronous record can be `waiting`, `done`, `timeout`, `error`, or `interrupted`; the last state means a host restart prevented the wait from completing.
+- **Automatic answer copy-back**: `swarm.deliverBack` is enabled by default. Answers whose final state is `done` are copied back into the asking session; final timeouts and errors are not. A batch combines all completed answers into one copy-back message.
+- **Traceable results**: every delivered target gets its own `askId`. An asynchronous or timeout-continued record can be `waiting`, `done`, `timeout`, `error`, or `interrupted`; the last state means a host restart prevented the wait from completing.
 - **No guessed targets**: when `ask_session` has no target, routing returns candidates without delivering anything. `ask_sessions` performs no routing; unresolved, ambiguous, or excluded targets are reported in its skipped list with reasons.
 - **Explicit collaboration guards**: at most two relay hops; no self or subagent targets; one waiting `ask_session` per asking session; a 32,000-byte combined limit for question and context; and no cancellation of a target turn when the wait times out.
 

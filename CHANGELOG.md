@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.7] - 2026-12-29
+
+### Fixed
+
+- **DSH 0.3.0 compatibility**: `Session` is a class in `@deepseek-ai/dsh-session-store` (0.3.0) and only an interface in `@deepseek-ai/dsh-session`; the old value import failed at module load, so the plugin never registered its `advisor-group/*` session events and histories written before the upgrade were refused with `unknown event type "advisor-group/start" ... not marked ignorable`. The plugin now imports `Session` as a type only, so the session-event registration workaround runs and those logs load again.
+- **Advisor tool batch dispatch on 0.3.0**: `ctx.tools.execute()` still takes a batch, but 0.3.0 replaced the 0.2.2 `resolve`/`setExecutor` capability markers with `setRoot`. `executeAdvisorTool` now recognises the root-registry marker, so advisor tool calls keep using the batch shape instead of falling back to the removed single-call path.
+- **Advisor tools silently disabled on 0.3.0**: `resolveAdvisorToolSchemas()` still called the removed `ctx.tools.schemas()` lookup, so every advisor received an empty tool list and the `readonly`/`all` tool modes did nothing. It now lists the Agent-scoped tools through `ctx.tools.getAll(agent)`, keeping a `schemas()` fallback for older hosts. Regression tests cover the rc.5 registry shape and the `setRoot` batch executor.
+- **Cross-session timeout no longer loses a delivered ask**: a synchronous `ask_session` that hit its `waitMs` used to return with the card closed and no `AskRecord`, while the tool output dropped `status` and rendered as “已异步投递，请用 ask_result 读取”. The model then got “没有找到异步提问的结果” and resent the same question; real logs showed two deliveries to the same role from one timed-out ask. A timeout now returns `partial` immediately, persists a `waiting` record, and keeps tracking in the background for another wait window; the card stays open until it settles, `ask_result` works, and a completed answer is copied back. `ask_session` now passes its `status` through to the tool result. Regression tests cover the rendered partial state, the tool wrapper, and the timeout→background→done+copy-back path.
+- **Dropped dead cold-resume rebuild**: 0.3.0 exposes only live Sessions through `ctx.sessions` and removed the legacy `SessionStore.prepare(id)` / `Session.create` factories. The host now resolves live sessions only; a closed session skips durable advisor events (`ctx.sessions.get` still covers every tool call and every resume from an open conversation), while the SSE stream and the plugin snapshot stay authoritative.
+
+### Changed
+
+- **Host baseline**: development and type/test/build checks moved to DSH `0.3.0-rc.5` (Cordis `4.2.1`, Schemastery `3.20.1`, React 19 client runtime). Peer ranges admit `>=0.1.7-rc.2 <0.4.0`; 0.2.x remains declared but was not re-verified in this release.
+- **Client bundle**: dropped the removed `@deepseek-ai/dsh-client-ui-settings-plugins` type import; the settings section slot is declared by `@deepseek-ai/dsh-client-ui-settings`.
+
 ## [0.1.6] - 2026-11-16
 
 ### Fixed

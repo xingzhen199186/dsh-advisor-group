@@ -18,7 +18,7 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| DSH | 当前开发基线为 `0.2.2-rc.3`（桌面端实跑验证）；声明可安装的版本范围（peer）为 `>=0.1.7-rc.2 <0.3.0` |
+| DSH | 当前开发基线为 `0.3.0-rc.5`（类型、测试与构建已通过）；声明可安装的版本范围（peer）为 `>=0.1.7-rc.2 <0.4.0`。`0.2.x` 仍保留在声明范围内，但本版未重新逐项验证 |
 | Node.js | 从源码构建时需要 `^22.19.0 || >=24.0.0` |
 | 使用端 | DSH Web 与桌面端，共用同一份客户端代码包 |
 
@@ -46,8 +46,8 @@ npm run build
 npm pack
 
 # 以 npm pack 实际生成的文件名为准
-# 当前 package.json 版本为 0.1.6，因此文件名如下：
-dsh plugin --profile web add ./dsh-advisor-group-0.1.6.tgz
+# 当前 package.json 版本为 0.1.7，因此文件名如下：
+dsh plugin --profile web add ./dsh-advisor-group-0.1.7.tgz
 ```
 
 桌面端安装源码包时，在 **Plugins → Add plugin** 中填写这个 `.tgz` 文件的绝对路径。安装后重启相应的 DSH 端。
@@ -125,10 +125,10 @@ dsh plugin --profile web add ./dsh-advisor-group-0.1.6.tgz
 
 ### 跨会话协作：问一个，也可以问一组
 
-- **单人会话提问**：`ask_session` 默认同步等待，也可用 `detach: true` 立即返回 `askId`，稍后通过 `ask_result` 读取。
+- **单人会话提问**：`ask_session` 默认同步等待，也可用 `detach: true` 立即返回 `askId`，稍后通过 `ask_result` 读取。同步等待到上限时先返回已有内容，问题转入后台再等一个等待窗口；不要重发同一问题，完成后答案会自动回送，也可用 `ask_result` 读取。
 - **批量提问**：`ask_sessions` 一次向 1–8 个明确目标发送同一个问题。`mode: 'all'` 等全部目标结束；`mode: 'any'` 在首个目标结束后返回，其余目标继续完成并写入各自记录。
-- **答案自动回送**：`swarm.deliverBack` 默认开启。完成（`done`）的答案会回送到提问会话；超时和出错不会自动回送。批量提问把完成答案合并为一条回送消息。
-- **结果可追查**：每个被投递的目标都有独立 `askId`。异步记录可能是 `waiting`、`done`、`timeout`、`error` 或 `interrupted`；最后一个状态表示宿主重启使等待未能完成。
+- **答案自动回送**：`swarm.deliverBack` 默认开启。最终状态为完成（`done`）的答案会回送到提问会话；最终状态为超时或出错的不自动回送。批量提问把完成答案合并为一条回送消息。
+- **结果可追查**：每个被投递的目标都有独立 `askId`。异步和超时续等的记录可能是 `waiting`、`done`、`timeout`、`error` 或 `interrupted`；最后一个状态表示宿主重启使等待未能完成。
 - **不猜目标**：`ask_session` 未点名时，路由只返回候选，不自动投递。`ask_sessions` 不做路由；无法解析、同名歧义或被排除的目标会列出跳过原因。
 - **有明确的协作护栏**：最多 2 跳中转；不能问自己或子代理会话；同一提问会话同时只等待一个 `ask_session` 请求；问题和背景合计上限 32,000 字节；等待超时不会取消目标会话的回合。
 
