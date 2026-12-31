@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.1.8] - 2026-12-31
+
+### Fixed
+
+- **Cross-session fallback call on DSH 0.4.0-rc.2**: `SessionController.prompt(request, signal)` requires the second `AbortSignal` argument and calls `signal.throwIfAborted()` immediately. Both fallback sites (question delivery and answer copy-back) passed only the request object, so any fallback attempt failed before delivery. Question fallback now uses the caller's signal and propagates cancellation; copy-back receives the background/operation signal. Test stubs now enforce the real two-argument contract.
+- **Silent advisor tool loss under PTC roots**: an Agent Mode (PTC) root exposes only the `run_code` program entry through `ctx.tools.getAll()`. The read-only allowlist cannot safely constrain code that can reach writable bindings inside the program, so `run_code` is no longer advertised as an ordinary advisor tool (including under `advisorTools: 'all'`). A system notice in the card explains that advisors will answer without tools and how to use native tools instead. Native-root behaviour is unchanged.
+
+### Changed
+
+- **DSH 0.4.0-rc.2 baseline**: development dependencies moved to DSH `0.4.0-rc.2`, Cordis `~4.3.0`, and Schemastery `~3.21.0`. DSH peer ranges widened to `>=0.1.7-rc.2 <0.5.0`, Cordis to `>=4.0.4 <4.4.0`, and Schemastery to `>=3.18.4 <3.22.0`, matching the host packages the plugin is verified against. DSH 0.4.0 final would otherwise be excluded by the old `<0.4.0` ceiling even though `rc.2` still matched as a prerelease.
+- **LLM type-map declarations**: moved `MessageSourceMap` augmentation from `@deepseek-ai/dsh-llm` to `@deepseek-ai/dsh-llm/types` and added the type-only import, as required by the DSH `0.4.0-alpha.3` guide. Runtime message construction and logs are unchanged.
+
 ## [0.1.7] - 2026-12-29
 
 ### Fixed

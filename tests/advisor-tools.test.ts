@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import {
+  advisorToolsPtcNotice,
+  PTC_ADVISOR_TOOLS_NOTICE,
   resolveAdvisorToolSchemas,
   runAdvisorToolLoop,
   summarizeToolResult,
@@ -75,6 +77,21 @@ describe('advisor tool scope resolution', () => {
   it('keeps the legacy schemas() fallback for older hosts', () => {
     const ctx = { tools: { schemas: () => TOOLS } } as unknown as Context
     expect(resolveAdvisorToolSchemas(ctx, undefined, 'readonly').map((tool) => tool.name)).toEqual(['read', 'grep'])
+  })
+
+  it('treats a PTC root as unsupported tool access instead of silently exposing run_code', () => {
+    const ctx = {
+      tools: { getAll: () => [{ name: 'run_code', description: '程序入口', parameters: { type: 'object' } }] },
+    } as unknown as Context
+    expect(resolveAdvisorToolSchemas(ctx, undefined, 'readonly')).toEqual([])
+    expect(resolveAdvisorToolSchemas(ctx, undefined, 'all')).toEqual([])
+    expect(advisorToolsPtcNotice(ctx, undefined, 'readonly')).toBe(PTC_ADVISOR_TOOLS_NOTICE)
+    expect(advisorToolsPtcNotice(ctx, undefined, 'all')).toBe(PTC_ADVISOR_TOOLS_NOTICE)
+    expect(advisorToolsPtcNotice(ctx, undefined, 'off')).toBeUndefined()
+  })
+
+  it('shows no PTC notice when the native root is in use', () => {
+    expect(advisorToolsPtcNotice(ctxWithTools(), undefined, 'readonly')).toBeUndefined()
   })
 
   it('treats an unavailable registry as no tools', () => {

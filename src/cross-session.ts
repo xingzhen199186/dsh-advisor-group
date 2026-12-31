@@ -19,6 +19,7 @@
  * The pure helpers below never touch `ctx`; only `askSession()` does I/O.
  */
 import { createUserMessage, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -62,7 +63,7 @@ export type SessionAskMessageSource = {
   readonly hop: number
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'session-ask': SessionAskMessageSource
   }
@@ -122,7 +123,7 @@ export interface CrossSessionController {
     readonly sessionId: string
     readonly mode: 'queue' | 'steer'
     readonly content: readonly ContentBlock[]
-  }): Promise<unknown>
+  }, signal: AbortSignal): Promise<unknown>
 }
 
 export type CrossSessionDelivery = 'native' | 'fallback'
@@ -914,7 +915,7 @@ export async function deliverAsk(
 
 async function deliverViaPrompt(
   controller: CrossSessionController,
-  _signal: AbortSignal,
+  signal: AbortSignal,
   envelope: ContentBlock[],
   input: {
     readonly target: CrossSessionTarget
@@ -924,12 +925,15 @@ async function deliverViaPrompt(
   why: string,
 ): Promise<{ readonly ok: true; readonly receipt: CrossSessionDeliveryReceipt } | { readonly ok: false; readonly code: CrossSessionErrorCode; readonly message: string }> {
   try {
-    await controller.prompt({
-      requestId: input.source.askId,
-      sessionId: input.target.sessionId,
-      mode: 'queue',
-      content: envelope,
-    })
+    await controller.prompt(
+      {
+        requestId: input.source.askId,
+        sessionId: input.target.sessionId,
+        mode: 'queue',
+        content: envelope,
+      },
+      signal,
+    )
     // Watermark as late as possible: `prompt` resumes the target, so its log may
     // gain events before we can read it, and this cut must stay after delivery.
     const floor = await watermarkViaResolve(controller, input.target.sessionId)
@@ -944,6 +948,7 @@ async function deliverViaPrompt(
       },
     }
   } catch (error) {
+    if (signal.aborted) throw error
     if (isSubagentDeliveryRejection(error)) {
       return {
         ok: false,
@@ -1017,6 +1022,7 @@ export async function deliverAnswerBack(
     readonly askId: string
   },
   text: string,
+  signal: AbortSignal,
 ): Promise<AnswerBackOutcome> {
   const content: ContentBlock[] = [{ type: 'text', text }]
   const source: SessionAskMessageSource = {
@@ -1037,12 +1043,15 @@ export async function deliverAnswerBack(
     // Fall through to the host prompt queue, exactly like a question delivery.
   }
   try {
-    await controller.prompt({
-      requestId: `${input.askId}-answer`,
-      sessionId: input.askerSessionId,
-      mode: 'queue',
-      content,
-    })
+    await controller.prompt(
+      {
+        requestId: `${input.askId}-answer`,
+        sessionId: input.askerSessionId,
+        mode: 'queue',
+        content,
+      },
+      signal,
+    )
     return { ok: true }
   } catch (error) {
     return { ok: false, error: describeHostError(error) }
@@ -1815,6 +1824,7 @@ async function runAsk(
             input.onSettled
               ? buildAnswerBackNotice(finalRecord.targetName, finalRecord.askId)
               : buildAnswerBackText(finalRecord.targetName, finalRecord.askId, finalRecord.answer ?? ''),
+            background.signal,
           )
           finalRecord = outcome.ok
             ? { ...finalRecord, deliveredBack: true }

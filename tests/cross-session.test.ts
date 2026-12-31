@@ -136,7 +136,15 @@ function fakeWorld(options: {
   readonly listItems?: () => readonly CrossSessionSummary[]
 }): FakeWorld {
   const followup = vi.fn()
-  const prompt = vi.fn(async () => ({ accepted: true }))
+  // Mirrors DSH 0.4.0-rc.2: SessionController.prompt(request, signal) calls
+  // signal.throwIfAborted() immediately, so a missing signal is a hard failure.
+  const prompt = vi.fn(async (_request: unknown, signal?: AbortSignal) => {
+    if (signal === undefined || typeof signal.throwIfAborted !== 'function') {
+      throw new TypeError("Cannot read properties of undefined (reading 'throwIfAborted')")
+    }
+    signal.throwIfAborted()
+    return { accepted: true }
+  })
   const cancel = vi.fn()
   const targetAgent: CrossSessionAgent = {
     session: {
@@ -880,6 +888,7 @@ describe('answer copy-back', () => {
     // A second settle (or a second read) must never send it again.
     await new Promise((resolve) => setTimeout(resolve, 60))
     expect(world.prompt).toHaveBeenCalledTimes(1)
+    expect(typeof (world.prompt.mock.calls[0]?.[1] as AbortSignal | undefined)?.throwIfAborted).toBe('function')
     const sent = world.prompt.mock.calls[0][0] as {
       sessionId: string
       requestId: string
@@ -1409,6 +1418,7 @@ describe('ask_session orchestration', () => {
     expect(String(value.note)).toContain('用户输入')
     expect(world.followup).not.toHaveBeenCalled()
     expect(world.prompt).toHaveBeenCalledTimes(1)
+    expect(world.prompt.mock.calls[0]?.[1]).toBe(signal)
     const delivered = world.prompt.mock.calls[0][0] as {
       mode: string
       sessionId: string
@@ -1765,6 +1775,7 @@ function batchWorld(specs: readonly BatchTargetSpec[], extra: readonly CrossSess
   const deliveries = new Map<string, number>()
   const followups: Array<{ sessionId: string; source: SessionAskMessageSource }> = []
   const prompts: Array<Record<string, unknown>> = []
+  const promptSignals: AbortSignal[] = []
   const controller: CrossSessionController = {
     list: async () => ({
       items: [
@@ -1800,8 +1811,12 @@ function batchWorld(specs: readonly BatchTargetSpec[], extra: readonly CrossSess
     },
     // The auto copy-back reaches a non-target session (the asker) through the
     // host prompt queue; record it so tests can count merged messages.
-    prompt: async (message: unknown) => {
+    prompt: async (message: unknown, signal: AbortSignal) => {
+      if (signal === undefined || typeof signal.throwIfAborted !== 'function') {
+        throw new TypeError("Cannot read properties of undefined (reading 'throwIfAborted')")
+      }
       prompts.push(message as Record<string, unknown>)
+      promptSignals.push(signal)
       return { accepted: true }
     },
   }

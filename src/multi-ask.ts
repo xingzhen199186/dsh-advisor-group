@@ -278,6 +278,7 @@ async function deliverMergedBack(batch: BatchContext, results: readonly BatchAsk
       askId: nextAskId(),
     },
     text,
+    batch.parentSignal,
   )
   for (const row of done) {
     try {

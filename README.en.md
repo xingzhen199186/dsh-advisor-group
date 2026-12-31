@@ -18,7 +18,7 @@
 
 | Item | Details |
 | --- | --- |
-| DSH | The current development baseline is `0.3.0-rc.5` (type checks, tests, and build passed); the declared peer range is `>=0.1.7-rc.2 <0.4.0`. 0.2.x stays declared but was not re-verified in this release |
+| DSH | The current development baseline is `0.4.0-rc.2` (type checks, tests, and build passed); the declared peer range is `>=0.1.7-rc.2 <0.5.0`. 0.2.x stays declared but was not re-verified in this release |
 | Node.js | Required for source builds: `^22.19.0 || >=24.0.0` |
 | Applications | DSH Web and the desktop app, sharing the same client bundle |
 
@@ -46,8 +46,8 @@ npm run build
 npm pack
 
 # Use the actual filename printed by npm pack.
-# The current package.json version is 0.1.7, producing:
-dsh plugin --profile web add ./dsh-advisor-group-0.1.7.tgz
+# The current package.json version is 0.1.8, producing:
+dsh plugin --profile web add ./dsh-advisor-group-0.1.8.tgz
 ```
 
 For a source-built desktop installation, enter the `.tgz` file's absolute path under **Plugins → Add plugin**. Restart the corresponding DSH application after installation.
@@ -106,7 +106,7 @@ Original question
 
 - **Controlled rounds**: `maxRounds` ranges from 1 to 5 and defaults to 2. With `autoDeepen` disabled, later rounds repeat the original question; the final synthesis is still generated.
 - **No separate driver route to configure**: the driver writes follow-ups and the synthesis through the current session's provider and model. It falls back to `discussion.driverModel` when that route cannot be read.
-- **Advisors can use session tools**: the default scope is read-only. Calls appear in the card, and after at most four tool rounds the advisor must answer in text. Set the scope globally or override it per advisor.
+- **Advisors can use session tools** (native-tools mode): the default scope is read-only. Calls appear in the card, and after at most four tool rounds the advisor must answer in text. Set the scope globally or override it per advisor.
 - **A streaming card that preserves the process**: the green CRT card renders `📋 Action → 💭 Thinking → ⛭ Tool → 📄 Response`. Thinking and tool details start collapsed; the response starts expanded.
 - **Resume from the checkpoint**: after a manual stop or host restart, **▶ 继续聊天** (Resume chat) completes only the missing advisors and rounds instead of asking completed advisors again.
 - **Optional Jev pre-classification**: off by default. When enabled, Jev can judge whether advisors are needed, whether the request is high-risk, and whether web search is more appropriate. Failures fall back to the local rule-based classifier.
@@ -185,7 +185,7 @@ For everyday use, these are the settings you are most likely to adjust:
 | `advisors[].authMode` | string | – | Anthropic direct-channel authentication header: `x-api-key` / `bearer` |
 | `advisors[].avatar` | string | – | Short card avatar, using an emoji or ASCII text |
 
-Advisor tool calling is supported only on direct OpenAI / Anthropic channels. The DSH built-in channel can reuse host credentials for ordinary responses, but it does not support this advisor tool loop.
+Advisor tool calling is supported only on direct OpenAI / Anthropic channels. The DSH built-in channel can reuse host credentials for ordinary responses, but it does not support this advisor tool loop. If the current Session uses Agent Mode (PTC), the host exposes only the `run_code` program entry and the read-only allowlist cannot be applied safely to programs. This release shows an explicit notice and lets advisors answer without tools; switch back to Legacy (native-tools) mode when advisor tools are needed.
 
 ### Triggers and Jev
 

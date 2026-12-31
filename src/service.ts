@@ -13,7 +13,7 @@ import { generateConclusion, generateDeepenQuestion, resolveDriverSource } from 
 import { buildRiskNotes } from './risk-notes'
 import { appendAdvisorDelta, appendAdvisorEnd, appendAdvisorMessage, appendAdvisorResume } from './session-log'
 import { publish } from './stream-channel'
-import { executeAdvisorTool, resolveAdvisorToolSchemas, runAdvisorToolLoop, sanitizeAdvisorContent, type AdvisorAgent, type AdvisorToolStepEvent } from './advisor-tools'
+import { advisorToolsPtcNotice, executeAdvisorTool, resolveAdvisorToolSchemas, runAdvisorToolLoop, sanitizeAdvisorContent, type AdvisorAgent, type AdvisorToolStepEvent } from './advisor-tools'
 import type { ChatMessage, ConsultSession, ConsultSummary, AdvisorSummary, TruncationInfo, PersistedSession, AdvisorToolStep } from './types'
 import './events'
 
@@ -905,6 +905,17 @@ export class AdvisorGroupService {
       .filter((entry): entry is TranscriptEntry => entry !== null)
   }
 
+  /** Show a system-only service notice once per consultation (never sent to models). */
+  private appendSystemNotice(session: ConsultSession, sessionLog: Session | undefined, content: string): void {
+    if (session.messages.some((message) => message.role === 'system' && message.content === content)) return
+    const message: ChatMessage = { role: 'system', content, ts: Date.now() }
+    session.messages.push(message)
+    session.updatedAt = message.ts
+    if (sessionLog) appendAdvisorMessage(sessionLog, session.id, message)
+    this.persistSession(session)
+    this.ctx.emit('advisor-group/message', { sessionId: session.id, message })
+  }
+
   private async callAdvisor(
     session: ConsultSession,
     advisor: AdvisorConfig,
@@ -1018,6 +1029,10 @@ export class AdvisorGroupService {
         // Per-advisor override wins; otherwise the global default applies.
         const toolMode = advisor.tools ?? this.config.discussion.advisorTools ?? 'readonly'
         const toolSchemas = resolveAdvisorToolSchemas(this.ctx, agent, toolMode)
+        const ptcNotice = toolSchemas.length === 0
+          ? advisorToolsPtcNotice(this.ctx, agent, toolMode)
+          : undefined
+        if (ptcNotice !== undefined) this.appendSystemNotice(session, sessionLog, ptcNotice)
         if (toolSchemas.length > 0) {
           // The advisor actually has tools: fold the usage guidance into the
           // runtime system prompt (never persisted into advisor.systemPrompt).

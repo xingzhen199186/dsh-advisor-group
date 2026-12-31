@@ -72,6 +72,13 @@ const READONLY_TOOL_NAMES = new Set<string>([
   'list_imported_sessions',
 ])
 
+/** PTC roots expose only the program entry; ordinary tools live inside its programs. */
+const PTC_ROOT_ENTRY = 'run_code'
+
+/** Shown once per consultation when an advisor cannot use tools because the root is PTC. */
+export const PTC_ADVISOR_TOOLS_NOTICE =
+  '当前会话使用智能体模式（PTC）：宿主只向模型开放程序入口 run_code，无法套用顾问的只读工具白名单，因此本次顾问不会使用工具，只会直接回答。需要顾问读文件、搜索或执行其他工具时，请把会话模式切回传统（原生工具）模式。'
+
 /** Model-facing tool schema (the allowlisted projection of ToolSchema). */
 export interface AdvisorToolSchema {
   name: string
@@ -98,6 +105,46 @@ export interface StreamOnceResult {
   truncated?: { reason: 'timeout' | 'network'; atMs: number }
 }
 
+/** Raw entries of the root registry selected for this Agent (or an older schemas() host). */
+function rawAdvisorToolEntries(
+  ctx: Context,
+  agent: AdvisorAgent | undefined,
+): readonly unknown[] {
+  const tools = (ctx as unknown as { tools?: AdvisorToolRegistryView }).tools
+  // DSH 0.3+ root registries removed schemas(); getAll() lists the entries the
+  // selected root exposes to this Agent. Keep schemas() for older hosts.
+  const raw =
+    typeof tools?.getAll === 'function'
+      ? tools.getAll(agent)
+      : typeof tools?.schemas === 'function'
+        ? tools.schemas(agent)
+        : []
+  return Array.isArray(raw) ? raw : []
+}
+
+function isPtcRoot(entries: readonly unknown[]): boolean {
+  return (
+    entries.length === 1 &&
+    typeof entries[0] === 'object' &&
+    entries[0] !== null &&
+    (entries[0] as { readonly name?: unknown }).name === PTC_ROOT_ENTRY
+  )
+}
+
+/**
+ * Explicit user-visible notice when the Agent's root is PTC's single `run_code`
+ * program entry. `run_code` can reach writable bindings inside the program, so
+ * it cannot stand in for the advisor's ordinary read-only tools.
+ */
+export function advisorToolsPtcNotice(
+  ctx: Context,
+  agent: AdvisorAgent | undefined,
+  mode: AdvisorToolsMode,
+): string | undefined {
+  if (mode === 'off') return undefined
+  return isPtcRoot(rawAdvisorToolEntries(ctx, agent)) ? PTC_ADVISOR_TOOLS_NOTICE : undefined
+}
+
 /**
  * Resolve the advisor-visible tool schemas. `agent` (when provided) makes the
  * registry resolve the scoped view — exactly the tools that session's Agent
@@ -109,16 +156,10 @@ export function resolveAdvisorToolSchemas(
   mode: AdvisorToolsMode,
 ): AdvisorToolSchema[] {
   if (mode === 'off') return []
-  const tools = (ctx as unknown as { tools?: AdvisorToolRegistryView }).tools
-  // DSH 0.3 root registries removed schemas(); getAll() lists the entries the
-  // selected root exposes to this Agent. Keep schemas() for older hosts.
-  const rawSchemas =
-    typeof tools?.getAll === 'function'
-      ? tools.getAll(agent)
-      : typeof tools?.schemas === 'function'
-        ? tools.schemas(agent)
-        : []
-  const schemas = Array.isArray(rawSchemas) ? rawSchemas : []
+  const schemas = rawAdvisorToolEntries(ctx, agent)
+  // PTC's only entry is a program, not one of the ordinary tools the advisor
+  // calls by name. Do not advertise it as tool calling; surface a clear notice.
+  if (isPtcRoot(schemas)) return []
   let list: readonly unknown[] = schemas
   if (mode === 'readonly') {
     list = schemas.filter(
